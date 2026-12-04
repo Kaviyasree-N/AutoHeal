@@ -1,0 +1,6 @@
+{
+  "name": "Auto-Heal – AI-Powered Container Recovery Platform",
+  "description": "DevOps observability and automated Docker container failure diagnosis and recovery platform built for FastAPI integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
