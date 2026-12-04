@@ -6,3 +6,18 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Python environment and cache
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Local AutoHeal runtime data
+backend/storage/*
+!backend/storage/.gitkeep
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Local test archives
+scenario-*.zip
