@@ -11,6 +11,7 @@ import {
   UploadCloud,
   Wrench,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { DataSourceMode, DeploymentRecord, PageId } from '../types/devops';
 import {
   BuildStatusLabel,
@@ -38,6 +39,8 @@ export function OverviewPage({
   onNavigate,
   onSwitchMode,
 }: OverviewPageProps) {
+  const { user } = useAuth();
+  const canOperate = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -201,14 +204,16 @@ export function OverviewPage({
                 : 'Try clearing the search query or switching status filter tabs.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => onNavigate('deploy')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition-colors"
-              >
-                <UploadCloud className="w-3.5 h-3.5" />
-                Deploy Application
-              </button>
+              {canOperate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('deploy')}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition-colors"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  Deploy Application
+                </button>
+              )}
               {dataMode === 'live' && (
                 <button
                   type="button"
@@ -288,7 +293,7 @@ export function OverviewPage({
                             <BrainCircuit className="w-3.5 h-3.5 text-violet-400" />
                             Diagnose
                           </button>
-                          {needsHeal && (
+                          {canOperate && needsHeal && (
                             <button
                               type="button"
                               onClick={() => onSelectDeployment(dep.id, 'auto-heal')}

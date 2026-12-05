@@ -3,13 +3,20 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
+  RotateCcw,
   RotateCw,
   ServerOff,
+  ShieldAlert,
   ShieldCheck,
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { ApiConnectionError, triggerAutoHeal } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import {
+  ApiConnectionError,
+  rollbackDeployment,
+  triggerAutoHeal,
+} from '../services/api';
 import type {
   AutoHealExecution,
   BackendHealthState,
@@ -25,6 +32,10 @@ interface AutoHealPageProps {
     updatedDeployment: DeploymentRecord,
     repairEntry?: RepairHistoryItem
   ) => void;
+  onRollbackSucceeded?: (
+    updatedDeployment: DeploymentRecord,
+    repairEntry?: RepairHistoryItem
+  ) => void;
 }
 
 export function AutoHealPage({
@@ -32,10 +43,19 @@ export function AutoHealPage({
   backendHealth,
   onOpenBackendModal,
   onAutoHealSucceeded,
+  onRollbackSucceeded,
 }: AutoHealPageProps) {
+  const { user } = useAuth();
+  const canOperate = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+
   const [execution, setExecution] = useState<AutoHealExecution | null>(null);
   const [envVarKey, setEnvVarKey] = useState('');
   const [envVarValue, setEnvVarValue] = useState('');
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackFeedback, setRollbackFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   if (!deployment) {
     return (
@@ -57,13 +77,18 @@ export function AutoHealPage({
     deployment.diagnosis?.errorType === 'missing_environment_variable';
 
   const canRunHeal =
-    Boolean(diff) ||
-    deployment.containerStatus === 'exited' ||
-    deployment.buildStatus === 'failed' ||
-    deployment.healthStatus === 'unhealthy';
+    canOperate &&
+    (Boolean(diff) ||
+      deployment.containerStatus === 'exited' ||
+      deployment.buildStatus === 'failed' ||
+      deployment.healthStatus === 'unhealthy');
+
+  const canRollback =
+    canOperate && deployment.source === 'live' && Boolean(deployment.canRollback);
 
   const handleRunAutoHeal = async () => {
     if (!canRunHeal) return;
+    setRollbackFeedback(null);
 
     const overrides: Record<string, string> = {};
     if (envVarKey.trim() && envVarValue.trim()) {
@@ -72,14 +97,14 @@ export function AutoHealPage({
 
     const fallbackDiff = diff ?? {
       filePath: 'Dockerfile',
-      beforeConfig: '# Pending FastAPI diagnosis',
-      afterConfig: '# Pending FastAPI validated patch',
+      beforeConfig: '# Pending backend diagnosis',
+      afterConfig: '# Pending backend validated patch',
     };
 
     setExecution({
       deploymentId: deployment.id,
       status: 'running',
-      currentStep: 'Sending Auto-Heal request to FastAPI backend...',
+      currentStep: 'Sending Auto-Heal request to backend service...',
       rebuildStatus: 'building',
       restartStatus: 'pending',
       finalResult: null,
@@ -104,13 +129,38 @@ export function AutoHealPage({
       setExecution({
         deploymentId: deployment.id,
         status: 'failed',
-        currentStep: 'Aborted — FastAPI backend required for Docker container rebuild',
+        currentStep: 'Aborted — recovery could not be completed',
         rebuildStatus: 'failed',
         restartStatus: 'failed',
         finalResult: 'Recovery not executed (backend disconnected or returned an error).',
         errorMessage: message,
         configDiff: fallbackDiff,
       });
+    }
+  };
+
+  const handleRollback = async () => {
+    if (!canRollback) return;
+    setRollingBack(true);
+    setRollbackFeedback(null);
+    try {
+      const res = await rollbackDeployment(deployment.id);
+      setExecution(null);
+      onRollbackSucceeded?.(res.updatedDeployment, res.repairEntry);
+      setRollbackFeedback({
+        type: 'ok',
+        text: `Rolled back ${deployment.appName} to pre-heal snapshot.`,
+      });
+    } catch (err) {
+      setRollbackFeedback({
+        type: 'err',
+        text:
+          err instanceof ApiConnectionError
+            ? err.message
+            : 'Rollback request failed.',
+      });
+    } finally {
+      setRollingBack(false);
     }
   };
 
@@ -136,7 +186,7 @@ export function AutoHealPage({
     <div className="space-y-6">
       <div className="rounded-xl bg-[#0d1426] border border-slate-800/90 p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-lg font-semibold text-slate-100">
               Auto-Heal Container Recovery
             </h2>
@@ -146,31 +196,85 @@ export function AutoHealPage({
                 Previously Healed
               </span>
             )}
+            {deployment.fixApproved && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-violet-300">
+                <CheckCircle2 className="w-4 h-4" />
+                Admin Approved ({deployment.approvedBy || 'Admin'})
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
             Target: <span className="font-mono text-slate-200">{deployment.appName}</span> (
             <span className="font-mono">{deployment.containerId}</span>). Auto-Heal applies the
-            AI-generated configuration patch, executes <span className="font-mono">docker build</span>,
-            and verifies container startup health via FastAPI.
+            AI-generated configuration patch, executes container rebuild, and verifies startup health.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRunAutoHeal}
-          disabled={!canRunHeal || isRunning}
-          className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl text-sm font-semibold bg-violet-600 hover:bg-violet-500 disabled:opacity-45 disabled:pointer-events-none text-white transition-colors whitespace-nowrap shrink-0 shadow-lg shadow-violet-950/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
-        >
-          {isRunning ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Wrench className="w-4 h-4" />
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {canRollback && (
+            <button
+              type="button"
+              onClick={() => void handleRollback()}
+              disabled={rollingBack || isRunning}
+              className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-45 text-amber-200 border border-amber-500/35 transition-colors whitespace-nowrap"
+            >
+              {rollingBack ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RotateCcw className="w-4 h-4" />
+              )}
+              {rollingBack ? 'Rolling Back...' : 'Rollback'}
+            </button>
           )}
-          {isRunning ? 'Healing Container...' : 'Run Auto-Heal'}
-        </button>
+
+          {canOperate && (
+            <button
+              type="button"
+              onClick={handleRunAutoHeal}
+              disabled={!canRunHeal || isRunning || rollingBack}
+              className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl text-sm font-semibold bg-violet-600 hover:bg-violet-500 disabled:opacity-45 disabled:pointer-events-none text-white transition-colors whitespace-nowrap shrink-0 shadow-lg shadow-violet-950/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            >
+              {isRunning ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Wrench className="w-4 h-4" />
+              )}
+              {isRunning ? 'Healing Container...' : 'Run Auto-Heal'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {isMissingEnvCase && (
+      {!canOperate && (
+        <div className="rounded-xl bg-amber-950/20 border border-amber-500/30 p-4 flex items-start gap-3 text-xs text-amber-200">
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            Read-only Viewer access — you can inspect proposed patches and recovery history, but
+            only <span className="font-mono">OPERATOR</span> or{' '}
+            <span className="font-mono">ADMIN</span> accounts can trigger Auto-Heal or rollback.
+          </span>
+        </div>
+      )}
+
+      {rollbackFeedback && (
+        <div
+          role="status"
+          className={`rounded-xl p-4 flex items-start gap-2.5 text-xs border ${
+            rollbackFeedback.type === 'ok'
+              ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+              : 'bg-rose-950/30 border-rose-500/35 text-rose-200'
+          }`}
+        >
+          {rollbackFeedback.type === 'ok' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          )}
+          <span>{rollbackFeedback.text}</span>
+        </div>
+      )}
+
+      {canOperate && isMissingEnvCase && (
         <div className="rounded-xl bg-[#0d1426] border border-amber-500/30 p-5 space-y-3">
           <div>
             <h3 className="text-sm font-semibold text-amber-200">
@@ -179,7 +283,7 @@ export function AutoHealPage({
             <p className="text-xs text-slate-400 mt-0.5">
               Auto-Heal never invents production secrets. Provide the missing variable name and
               value below (or configure <span className="font-mono">DEMO_ENV_OVERRIDES_JSON</span>{' '}
-              in <span className="font-mono">backend/.env</span>) before running recovery.
+              on the server) before running recovery.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -209,12 +313,12 @@ export function AutoHealPage({
             <ServerOff className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-medium text-rose-200">
-                Live Auto-Heal requires an active FastAPI backend
+                Live Auto-Heal requires an active backend connection
               </p>
               <p className="text-xs text-rose-300/80 mt-0.5 leading-relaxed">
                 No backend was detected at <span className="font-mono">{backendHealth.baseUrl}</span>.
                 Clicking Run Auto-Heal will attempt a real API call and report an error rather than
-                simulating Docker recovery.
+                simulating container recovery.
               </p>
             </div>
           </div>
@@ -286,7 +390,7 @@ export function AutoHealPage({
             </div>
           ) : (
             <p className="text-xs text-slate-400">
-              Awaiting execution. Run Auto-Heal with FastAPI connected to verify container recovery.
+              Awaiting execution. Run Auto-Heal with backend connected to verify container recovery.
             </p>
           )}
         </div>

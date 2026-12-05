@@ -11,11 +11,14 @@ import {
   Lightbulb,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import {
   ApiConnectionError,
+  approveDeploymentFix,
   diagnoseLogsWithGeminiSre,
   fetchAiDiagnosis,
 } from '../services/api';
@@ -30,6 +33,7 @@ interface DiagnosisPageProps {
   deployment: DeploymentRecord | null;
   onNavigate: (page: PageId) => void;
   onDiagnosisUpdated: (deploymentId: string, diagnosis: AiDiagnosis) => void;
+  onDeploymentApproved?: (updatedDeployment: DeploymentRecord) => void;
   onSyncLive?: () => void;
 }
 
@@ -56,10 +60,16 @@ export function DiagnosisPage({
   deployment,
   onNavigate,
   onDiagnosisUpdated,
+  onDeploymentApproved,
   onSyncLive,
 }: DiagnosisPageProps) {
+  const { user } = useAuth();
+  const canOperate = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+  const isAdmin = user?.role === 'ADMIN';
+
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [fastapiLoading, setFastapiLoading] = useState(false);
+  const [approveLoading, setApproveLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customLogs, setCustomLogs] = useState('');
@@ -138,16 +148,40 @@ export function DiagnosisPage({
       setErrorMsg(
         err instanceof ApiConnectionError
           ? err.message
-          : 'Failed to fetch AI diagnosis from FastAPI backend.'
+          : 'Failed to fetch AI diagnosis from backend.'
       );
     } finally {
       setFastapiLoading(false);
     }
   };
 
+  const handleApproveFix = async () => {
+    setApproveLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await approveDeploymentFix(deployment.id);
+      onDeploymentApproved?.(res.updatedDeployment);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiConnectionError
+          ? err.message
+          : 'Failed to approve AI fix.'
+      );
+    } finally {
+      setApproveLoading(false);
+    }
+  };
+
   const errorMeta = activeDiagnosis
     ? ERROR_TYPE_LABELS[activeDiagnosis.errorType] ?? ERROR_TYPE_LABELS.unknown_error
     : null;
+
+  const canShowApproval =
+    isAdmin &&
+    deployment.source === 'live' &&
+    Boolean(activeDiagnosis) &&
+    activeDiagnosis?.errorType !== 'unknown_error' &&
+    !customResult;
 
   return (
     <div className="space-y-6">
@@ -168,29 +202,55 @@ export function DiagnosisPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleAnalyzeContainerWithGemini}
-            disabled={geminiLoading || deployment.logs.length === 0}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-violet-600/20 hover:bg-violet-600/30 text-violet-200 border border-violet-500/40 transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            {geminiLoading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-            )}
-            {geminiLoading ? 'Analyzing Logs...' : 'Analyze Logs with Gemini SRE'}
-          </button>
+          {canOperate && (
+            <button
+              type="button"
+              onClick={handleAnalyzeContainerWithGemini}
+              disabled={geminiLoading || deployment.logs.length === 0}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-violet-600/20 hover:bg-violet-600/30 text-violet-200 border border-violet-500/40 transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              {geminiLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+              )}
+              {geminiLoading ? 'Analyzing Logs...' : 'Analyze Logs with Gemini SRE'}
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={handleQueryFastApi}
-            disabled={fastapiLoading}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#080d1a] hover:bg-slate-800 text-slate-200 border border-slate-800 transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${fastapiLoading ? 'animate-spin' : ''}`} />
-            Query FastAPI Diagnosis
-          </button>
+          {deployment.source === 'live' && (
+            <button
+              type="button"
+              onClick={handleQueryFastApi}
+              disabled={fastapiLoading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#080d1a] hover:bg-slate-800 text-slate-200 border border-slate-800 transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${fastapiLoading ? 'animate-spin' : ''}`} />
+              Refresh Stored Diagnosis
+            </button>
+          )}
+
+          {canShowApproval &&
+            (deployment.fixApproved ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Approved by {deployment.approvedBy || 'Admin'}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleApproveFix()}
+                disabled={approveLoading}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {approveLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                Approve AI Fix
+              </button>
+            ))}
 
           {activeDiagnosis && (
             <button
@@ -199,77 +259,79 @@ export function DiagnosisPage({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition-colors whitespace-nowrap"
             >
               <Wrench className="w-3.5 h-3.5" />
-              Proceed to Auto-Heal
+              {canOperate ? 'Proceed to Auto-Heal' : 'Inspect Auto-Heal Plan'}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       </div>
 
-      <section className="rounded-xl bg-[#0d1426] border border-slate-800/90 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setCustomOpen((prev) => !prev)}
-          className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-slate-800/30 transition-colors"
-        >
-          <div>
-            <span className="text-xs font-semibold text-slate-200">
-              Analyze Custom Docker Error Logs (Gemini SRE Tester)
-            </span>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Paste raw Docker build or container stderr logs to classify and generate a structured
-              SRE fix plan.
-            </p>
-          </div>
-          {customOpen ? (
-            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-          )}
-        </button>
-
-        {customOpen && (
-          <form
-            onSubmit={handleAnalyzeCustomLogs}
-            className="px-5 pb-5 pt-2 border-t border-slate-800/70 space-y-3"
+      {canOperate && (
+        <section className="rounded-xl bg-[#0d1426] border border-slate-800/90 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setCustomOpen((prev) => !prev)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-slate-800/30 transition-colors"
           >
-            <textarea
-              rows={5}
-              value={customLogs}
-              onChange={(e) => setCustomLogs(e.target.value)}
-              placeholder="Paste Docker error logs here (e.g. KeyError: 'DATABASE_URL' or Bind for 0.0.0.0:8080 failed)..."
-              className="w-full p-3.5 rounded-lg bg-[#080d1a] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
-            />
-            <div className="flex items-center justify-between gap-3">
-              {customResult ? (
-                <button
-                  type="button"
-                  onClick={() => setCustomResult(null)}
-                  className="text-xs text-slate-400 hover:text-slate-200 underline"
-                >
-                  Clear custom result and show container diagnosis
-                </button>
-              ) : (
-                <span className="text-xs text-slate-500">
-                  Calls server-side POST /api/ai/diagnose with structured JSON schema
-                </span>
-              )}
-              <button
-                type="submit"
-                disabled={geminiLoading || !customLogs.trim()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white transition-colors whitespace-nowrap"
-              >
-                {geminiLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                Diagnose Pasted Logs
-              </button>
+            <div>
+              <span className="text-xs font-semibold text-slate-200">
+                Analyze Custom Docker Error Logs (Gemini SRE Tester)
+              </span>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Paste raw Docker build or container stderr logs to classify and generate a structured
+                SRE fix plan.
+              </p>
             </div>
-          </form>
-        )}
-      </section>
+            {customOpen ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {customOpen && (
+            <form
+              onSubmit={handleAnalyzeCustomLogs}
+              className="px-5 pb-5 pt-2 border-t border-slate-800/70 space-y-3"
+            >
+              <textarea
+                rows={5}
+                value={customLogs}
+                onChange={(e) => setCustomLogs(e.target.value)}
+                placeholder="Paste Docker error logs here (e.g. KeyError: 'DATABASE_URL' or Bind for 0.0.0.0:8080 failed)..."
+                className="w-full p-3.5 rounded-lg bg-[#080d1a] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+              />
+              <div className="flex items-center justify-between gap-3">
+                {customResult ? (
+                  <button
+                    type="button"
+                    onClick={() => setCustomResult(null)}
+                    className="text-xs text-slate-400 hover:text-slate-200 underline"
+                  >
+                    Clear custom result and show container diagnosis
+                  </button>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    Calls server-side POST /api/ai/diagnose with structured JSON schema
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={geminiLoading || !customLogs.trim()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white transition-colors whitespace-nowrap"
+                >
+                  {geminiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Diagnose Pasted Logs
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl bg-rose-950/25 border border-rose-500/30 p-4 flex items-start gap-3 text-xs text-rose-200">
@@ -286,8 +348,7 @@ export function DiagnosisPage({
           </p>
           <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
             Container <span className="font-mono text-slate-300">{deployment.containerId}</span> is
-            running without build or runtime errors. You can still run Gemini SRE analysis on its
-            logs or test custom error logs above.
+            running without build or runtime errors.
           </p>
         </div>
       ) : (
@@ -336,6 +397,8 @@ export function DiagnosisPage({
                   <Clock className="w-3.5 h-3.5" />
                   {activeDiagnosis.backendConfirmed
                     ? 'Backend Confirmed'
+                    : deployment.fixApproved
+                    ? `Admin Approved (${deployment.approvedBy ?? 'Admin'})`
                     : 'Pending Backend Confirmation'}
                 </span>
               </div>
@@ -405,6 +468,16 @@ export function DiagnosisPage({
               <div className="flex items-center justify-between py-2 border-b border-slate-800/70">
                 <span className="text-slate-400">Target File</span>
                 <span className="font-mono text-slate-200">{activeDiagnosis.affectedFile}</span>
+              </div>
+              <div className="flex items-center justify-between py-2 border-b border-slate-800/70">
+                <span className="text-slate-400">Admin Fix Approval</span>
+                <span
+                  className={deployment.fixApproved ? 'text-emerald-400' : 'text-slate-400'}
+                >
+                  {deployment.fixApproved
+                    ? `Approved (${deployment.approvedBy ?? 'Admin'})`
+                    : 'Not yet approved'}
+                </span>
               </div>
               <div className="flex items-center justify-between py-2 border-b border-slate-800/70">
                 <span className="text-slate-400">Backend Confirmed</span>

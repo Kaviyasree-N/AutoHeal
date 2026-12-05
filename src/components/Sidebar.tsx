@@ -4,11 +4,14 @@ import {
   History,
   LayoutDashboard,
   ServerCog,
+  ShieldCheck,
   Sparkles,
   UploadCloud,
+  UserCog,
   Wrench,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { BackendHealthState, PageId } from '../types/devops';
 
 interface SidebarProps {
@@ -24,13 +27,26 @@ const NAV_ITEMS: Array<{
   id: PageId;
   label: string;
   icon: typeof LayoutDashboard;
+  roles?: Array<'ADMIN' | 'OPERATOR' | 'VIEWER'>;
 }> = [
   { id: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard },
-  { id: 'deploy', label: 'Deploy Application', icon: UploadCloud },
+  {
+    id: 'deploy',
+    label: 'Deploy Application',
+    icon: UploadCloud,
+    roles: ['ADMIN', 'OPERATOR'],
+  },
   { id: 'monitoring', label: 'Container Monitoring', icon: Activity },
   { id: 'diagnosis', label: 'AI Diagnosis', icon: BrainCircuit },
   { id: 'auto-heal', label: 'Auto-Heal', icon: Wrench },
   { id: 'history', label: 'Repair History', icon: History },
+  { id: 'profile', label: 'Profile & Security', icon: UserCog },
+  {
+    id: 'admin-users',
+    label: 'Users & Audit',
+    icon: ShieldCheck,
+    roles: ['ADMIN'],
+  },
 ];
 
 export function Sidebar({
@@ -41,6 +57,11 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const { user } = useAuth();
+  const visibleItems = NAV_ITEMS.filter(
+    (item) => !item.roles || (user && item.roles.includes(user.role))
+  );
+
   const content = (
     <aside className="flex flex-col h-full w-64 bg-[#0d1426] border-r border-slate-800/80 select-none">
       <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800/80 shrink-0">
@@ -71,7 +92,7 @@ export function Sidebar({
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary Navigation">
-        {NAV_ITEMS.map((item) => {
+        {visibleItems.map((item) => {
           const Icon = item.icon;
           const isActive = activePage === item.id;
           return (
@@ -102,7 +123,7 @@ export function Sidebar({
       <div className="p-4 border-t border-slate-800/80 space-y-3 shrink-0">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-400 font-medium">FastAPI Backend</span>
+            <span className="text-slate-400 font-medium">Backend Service</span>
             {backendHealth.checking ? (
               <span className="text-violet-400 font-medium">Checking...</span>
             ) : backendHealth.connected ? (
@@ -125,7 +146,7 @@ export function Sidebar({
           className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-[#111a30] hover:bg-slate-800 text-slate-200 border border-slate-800 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
           <ServerCog className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          Configure FastAPI
+          Configure Endpoint
         </button>
       </div>
     </aside>

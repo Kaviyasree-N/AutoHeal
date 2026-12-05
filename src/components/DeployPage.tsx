@@ -1,13 +1,6 @@
 import { useRef, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  FileArchive,
-  Loader2,
-  ServerOff,
-  UploadCloud,
-  X,
-} from 'lucide-react';
+import { ShieldAlert, AlertCircle, CheckCircle2, FileArchive, Loader2, ServerOff, UploadCloud, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { ApiConnectionError, uploadAndDeployProject } from '../services/api';
 import type {
   BackendHealthState,
@@ -33,6 +26,7 @@ export function DeployPage({
   onOpenBackendModal,
   onDeploymentCreated,
 }: DeployPageProps) {
+  const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [appName, setAppName] = useState('');
@@ -43,6 +37,20 @@ export function DeployPage({
     message: 'Select a .zip archive containing a Dockerfile or application source.',
     errorDetail: null,
   });
+
+  if (user?.role === 'VIEWER') {
+    return (
+      <div className="max-w-2xl rounded-xl bg-[#0d1426] border border-amber-500/30 p-8 text-center space-y-2.5">
+        <ShieldAlert className="w-8 h-8 text-amber-400 mx-auto" />
+        <h2 className="text-base font-semibold text-slate-100">Read-Only Viewer Access</h2>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          Deploying new applications requires the <span className="font-mono text-slate-200">OPERATOR</span>{' '}
+          or <span className="font-mono text-slate-200">ADMIN</span> role. Contact an administrator
+          to request elevated permissions.
+        </p>
+      </div>
+    );
+  }
 
   const handleFileChosen = (file: File | undefined) => {
     if (!file) return;

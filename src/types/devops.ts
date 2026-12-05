@@ -4,7 +4,9 @@ export type PageId =
   | 'monitoring'
   | 'diagnosis'
   | 'auto-heal'
-  | 'history';
+  | 'history'
+  | 'profile'
+  | 'admin-users';
 
 export type DataSourceMode = 'sample' | 'live';
 
@@ -107,6 +109,9 @@ export interface DeploymentRecord {
   createdAt: string;
   updatedAt: string;
   wasHealed: boolean;
+  fixApproved?: boolean;
+  approvedBy?: string | null;
+  canRollback?: boolean;
   source: DataSourceMode;
   logs: LogEntry[];
   diagnosis: AiDiagnosis | null;

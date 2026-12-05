@@ -1,4 +1,10 @@
 import type {
+  AuditLogEntry,
+  AuthUser,
+  BootstrapStatus,
+  UserRole,
+} from '../types/auth';
+import type {
   AiDiagnosis,
   AutoHealExecution,
   ContainerStatus,
@@ -11,9 +17,20 @@ import type {
 } from '../types/devops';
 
 const STORAGE_KEY = 'autoheal_fastapi_base_url';
-const DEFAULT_BASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-  'http://localhost:8000';
+
+function getDefaultBaseUrl(): string {
+  const configured =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL;
+  if (configured) return configured;
+  if (typeof window !== 'undefined') return window.location.origin;
+  return '';
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function registerUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 export class ApiConnectionError extends Error {
   status?: number;
@@ -28,16 +45,18 @@ export class ApiConnectionError extends Error {
 }
 
 export function getApiBaseUrl(): string {
+  const fallback = getDefaultBaseUrl();
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    return (saved || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    return (saved || fallback).replace(/\/+$/, '');
   } catch {
-    return DEFAULT_BASE_URL.replace(/\/+$/, '');
+    return fallback.replace(/\/+$/, '');
   }
 }
 
 export function setApiBaseUrl(url: string): string {
-  const normalized = url.trim().replace(/\/+$/, '') || DEFAULT_BASE_URL;
+  const fallback = getDefaultBaseUrl();
+  const normalized = url.trim().replace(/\/+$/, '') || fallback;
   try {
     window.localStorage.setItem(STORAGE_KEY, normalized);
   } catch {
@@ -46,30 +65,43 @@ export function setApiBaseUrl(url: string): string {
   return normalized;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 8000): Promise<T> {
-  const baseUrl = getApiBaseUrl();
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = 8000,
+  options?: { notifyOn401?: boolean; useSameOrigin?: boolean }
+): Promise<T> {
+  const baseUrl = options?.useSameOrigin ? '' : getApiBaseUrl();
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const notifyOn401 = options?.notifyOn401 ?? true;
 
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       ...init,
+      credentials: 'include',
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         ...(init?.headers ?? {}),
       },
     });
 
     if (!response.ok) {
-      let detail = `FastAPI returned HTTP ${response.status}`;
+      let detail = `Backend returned HTTP ${response.status}`;
       try {
         const body = await response.json();
         if (body?.detail) {
           detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+        } else if (body?.error) {
+          detail = typeof body.error === 'string' ? body.error : JSON.stringify(body.error);
         }
       } catch {
         // Keep HTTP status fallback
+      }
+      if (response.status === 401 && notifyOn401 && unauthorizedHandler) {
+        unauthorizedHandler();
       }
       throw new ApiConnectionError(detail, { status: response.status, isNetworkError: false });
     }
@@ -81,18 +113,181 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 8000
     }
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiConnectionError(
-        `Request to FastAPI backend (${baseUrl}${path}) timed out after ${timeoutMs / 1000}s.`,
+        `Request to backend (${baseUrl}${path}) timed out after ${timeoutMs / 1000}s.`,
         { isNetworkError: true }
       );
     }
     throw new ApiConnectionError(
-      `FastAPI backend unreachable at ${baseUrl}. Start the Python server and verify CORS is enabled.`,
+      `Backend unreachable at ${baseUrl || 'origin'}. Verify the server is running.`,
       { isNetworkError: true }
     );
   } finally {
     window.clearTimeout(timer);
   }
 }
+
+// ============================================================================
+// Authentication & RBAC Admin API (same-origin Express + PostgreSQL)
+// ============================================================================
+
+export async function fetchBootstrapStatus(): Promise<BootstrapStatus> {
+  return requestJson<BootstrapStatus>('/api/auth/bootstrap-status', undefined, 5000, {
+    notifyOn401: false,
+    useSameOrigin: true,
+  });
+}
+
+export async function bootstrapInitialAdmin(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+}): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    '/api/auth/bootstrap-admin',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    8000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function registerUser(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  acceptTerms: boolean;
+}): Promise<{ user: AuthUser; message: string }> {
+  return requestJson<{ user: AuthUser; message: string }>(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    8000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+  rememberMe: boolean;
+}): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    8000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function logoutUser(): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    '/api/auth/logout',
+    { method: 'POST' },
+    5000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function fetchCurrentUser(): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    '/api/auth/me',
+    undefined,
+    5000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function updateProfile(fullName: string): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    '/api/auth/profile',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName }),
+    },
+    8000,
+    { useSameOrigin: true }
+  );
+}
+
+export async function changeUserPassword(payload: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return requestJson<{ ok: boolean; message: string }>(
+    '/api/auth/change-password',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    8000,
+    { notifyOn401: false, useSameOrigin: true }
+  );
+}
+
+export async function fetchAdminUsers(): Promise<AuthUser[]> {
+  return requestJson<AuthUser[]>('/api/admin/users', undefined, 8000, {
+    useSameOrigin: true,
+  });
+}
+
+export async function updateUserRole(
+  userId: string,
+  role: UserRole
+): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/role`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role }),
+    },
+    8000,
+    { useSameOrigin: true }
+  );
+}
+
+export async function updateUserStatus(
+  userId: string,
+  isActive: boolean
+): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/status`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isActive }),
+    },
+    8000,
+    { useSameOrigin: true }
+  );
+}
+
+export async function fetchAuditLogs(limit = 100): Promise<AuditLogEntry[]> {
+  return requestJson<AuditLogEntry[]>(
+    `/api/admin/audit-logs?limit=${encodeURIComponent(String(limit))}`,
+    undefined,
+    8000,
+    { useSameOrigin: true }
+  );
+}
+
+// ============================================================================
+// Auto-Heal Operational API
+// ============================================================================
 
 export interface HealthCheckResponse {
   status: string;
@@ -107,7 +302,7 @@ export async function checkBackendHealth(): Promise<HealthCheckResponse> {
     status?: string;
     docker_available?: boolean;
     ai_ready?: boolean;
-  }>('/health', undefined, 4000);
+  }>('/health', undefined, 4000, { notifyOn401: false });
   const latencyMs = Math.round(performance.now() - started);
   return {
     status: data.status ?? 'ok',
@@ -135,6 +330,8 @@ export function uploadAndDeployProject(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${baseUrl}/api/deploy`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
     xhr.timeout = 60000;
 
     xhr.upload.onprogress = (event) => {
@@ -151,12 +348,15 @@ export function uploadAndDeployProject(
           resolve({ ...parsed, source: 'live' });
         } catch {
           reject(
-            new ApiConnectionError('Invalid JSON response from FastAPI /api/deploy endpoint.', {
+            new ApiConnectionError('Invalid JSON response from /api/deploy endpoint.', {
               status: xhr.status,
             })
           );
         }
       } else {
+        if (xhr.status === 401 && unauthorizedHandler) {
+          unauthorizedHandler();
+        }
         let message = `Deployment failed with HTTP ${xhr.status}`;
         try {
           const errJson = JSON.parse(xhr.responseText);
@@ -176,7 +376,7 @@ export function uploadAndDeployProject(
     xhr.onerror = () => {
       reject(
         new ApiConnectionError(
-          `Cannot reach FastAPI backend at ${baseUrl}/api/deploy. Docker build was not executed.`,
+          `Cannot reach backend at ${baseUrl}/api/deploy. Deployment was not executed.`,
           { isNetworkError: true }
         )
       );
@@ -275,7 +475,12 @@ export async function diagnoseLogsWithGeminiSre(params: {
 }): Promise<AiDiagnosis> {
   const response = await fetch('/api/ai/diagnose', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
     body: JSON.stringify({
       logs: params.logs,
       appName: params.appName,
@@ -288,6 +493,9 @@ export async function diagnoseLogsWithGeminiSre(params: {
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
   if (!response.ok) {
+    if (response.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     const detail =
       typeof body.detail === 'string'
         ? body.detail
@@ -314,6 +522,16 @@ export async function diagnoseLogsWithGeminiSre(params: {
   );
 }
 
+export async function approveDeploymentFix(deploymentId: string): Promise<{
+  updatedDeployment: DeploymentRecord;
+}> {
+  return requestJson(
+    `/api/deployments/${encodeURIComponent(deploymentId)}/approve-fix`,
+    { method: 'POST' },
+    10000
+  );
+}
+
 export async function triggerAutoHeal(
   deploymentId: string,
   envOverrides?: Record<string, string>
@@ -335,6 +553,17 @@ export async function triggerAutoHeal(
       body: payload,
     },
     30000
+  );
+}
+
+export async function rollbackDeployment(deploymentId: string): Promise<{
+  updatedDeployment: DeploymentRecord;
+  repairEntry?: RepairHistoryItem;
+}> {
+  return requestJson(
+    `/api/deployments/${encodeURIComponent(deploymentId)}/rollback`,
+    { method: 'POST' },
+    15000
   );
 }
 
