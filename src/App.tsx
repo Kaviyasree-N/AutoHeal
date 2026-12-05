@@ -67,7 +67,7 @@ function getPathForPage(page: PageId): string {
 }
 
 function AutoHealApp() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, bootstrapStatus } = useAuth();
 
   const [authScreen, setAuthScreen] = useState<'login' | 'register'>(() =>
     typeof window !== 'undefined' && window.location.pathname === '/register'
@@ -328,7 +328,7 @@ function AutoHealApp() {
   }
 
   if (!user) {
-    if (authScreen === 'register') {
+    if (authScreen === 'register' && bootstrapStatus?.allowPublicRegistration) {
       return <RegisterPage onGoToLogin={() => navigateAuthScreen('login')} />;
     }
     return <LoginPage onGoToRegister={() => navigateAuthScreen('register')} />;

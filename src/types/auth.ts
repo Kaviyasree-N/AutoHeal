@@ -14,6 +14,8 @@ export interface BootstrapStatus {
   hasAdmin: boolean;
   allowPublicRegistration: boolean;
   envBootstrapConfigured: boolean;
+  demoMode?: boolean;
+  demoConfigured?: boolean;
 }
 
 export interface AuditLogEntry {

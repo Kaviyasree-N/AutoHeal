@@ -46,7 +46,9 @@ export function LoginPage({ onGoToRegister }: LoginPageProps) {
     !bootstrapStatus.hasAdmin &&
     !bootstrapStatus.envBootstrapConfigured;
 
-  const canRegister = bootstrapStatus?.allowPublicRegistration ?? true;
+  const isDemoMode = bootstrapStatus?.demoMode ?? true;
+  const demoConfigured = bootstrapStatus?.demoConfigured ?? true;
+  const canRegister = !isDemoMode && (bootstrapStatus?.allowPublicRegistration ?? false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -147,6 +149,27 @@ export function LoginPage({ onGoToRegister }: LoginPageProps) {
             >
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {isDemoMode && (
+            <div className="rounded-lg bg-blue-950/35 border border-blue-500/30 px-3.5 py-2.5 text-xs text-blue-200 leading-relaxed">
+              <span className="font-medium text-blue-100">Temporary Demo Mode</span> — Not for
+              production use. Sign in using your server <span className="font-mono">DEMO_EMAIL</span>{' '}
+              and <span className="font-mono">DEMO_PASSWORD</span> credentials.
+            </div>
+          )}
+
+          {isDemoMode && !demoConfigured && (
+            <div
+              role="alert"
+              className="rounded-lg bg-amber-950/35 border border-amber-500/30 px-3.5 py-3 flex items-start gap-2.5 text-xs text-amber-200 leading-relaxed"
+            >
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Demo credentials are not set. Configure <span className="font-mono">DEMO_EMAIL</span>{' '}
+                and <span className="font-mono">DEMO_PASSWORD</span> in your environment variables.
+              </span>
             </div>
           )}
 
@@ -365,7 +388,9 @@ export function LoginPage({ onGoToRegister }: LoginPageProps) {
                   </p>
                 ) : (
                   <p className="text-slate-500">
-                    Account registration is managed by your workspace administrator.
+                    {isDemoMode
+                      ? 'Demo authentication active — registration and database user creation are disabled.'
+                      : 'Account registration is managed by your workspace administrator.'}
                   </p>
                 )}
 

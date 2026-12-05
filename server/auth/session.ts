@@ -1,24 +1,47 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, lt } from 'drizzle-orm';
 import type { Request, Response } from 'express';
-import { db } from '../../src/db/index.ts';
-import { sessions, users, type UserRow } from '../../src/db/schema.ts';
-import type { SafeUser, UserRole } from './types.ts';
+import type { SafeUser } from './types.ts';
+
+// TEMPORARY DEMO MODE AUTHENTICATION — DO NOT USE IN PRODUCTION
+// Server-managed sessions stored in memory without PostgreSQL or Drizzle ORM.
 
 export const SESSION_COOKIE_NAME = 'autoheal_session';
 export const STANDARD_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const REMEMBER_ME_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-export function toSafeUser(row: UserRow): SafeUser {
+interface DemoSessionRecord {
+  id: string;
+  userId: string;
+  rememberMe: boolean;
+  userAgent: string | null;
+  ipAddress: string | null;
+  expiresAt: Date;
+  createdAt: Date;
+  lastSeenAt: Date;
+}
+
+const DEMO_USER_ID = 'demo-user-001';
+const DEMO_BOOT_TIME = new Date().toISOString();
+let demoDisplayName = 'Demo Operator';
+
+const sessionStore = new Map<string, DemoSessionRecord>();
+
+export function getDemoUser(): SafeUser {
+  const demoEmail = process.env.DEMO_EMAIL?.trim().toLowerCase() || 'demo@autohealcloud.local';
   return {
-    id: row.id,
-    fullName: row.fullName,
-    email: row.email,
-    role: row.role as UserRole,
-    isActive: row.isActive,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
+    id: DEMO_USER_ID,
+    fullName: demoDisplayName,
+    email: demoEmail,
+    role: 'ADMIN',
+    isActive: true,
+    createdAt: DEMO_BOOT_TIME,
+    updatedAt: new Date().toISOString(),
   };
+}
+
+export function setDemoDisplayName(name: string): SafeUser {
+  demoDisplayName = name;
+  return getDemoUser();
 }
 
 export function hashSessionToken(rawToken: string): string {
@@ -108,21 +131,26 @@ export async function createSession(params: {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(rawToken);
   const ttlMs = params.rememberMe ? REMEMBER_ME_TTL_MS : STANDARD_SESSION_TTL_MS;
-  const expiresAt = new Date(Date.now() + ttlMs);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + ttlMs);
 
-  await db.insert(sessions).values({
+  sessionStore.set(tokenHash, {
     id: tokenHash,
     userId: params.userId,
     rememberMe: params.rememberMe,
     userAgent: params.userAgent ? params.userAgent.slice(0, 256) : null,
     ipAddress: params.ipAddress ? params.ipAddress.slice(0, 64) : null,
     expiresAt,
+    createdAt: now,
+    lastSeenAt: now,
   });
 
   // Opportunistic expired session cleanup
-  db.delete(sessions)
-    .where(lt(sessions.expiresAt, new Date()))
-    .catch(() => undefined);
+  for (const [key, entry] of sessionStore.entries()) {
+    if (entry.expiresAt.getTime() <= now.getTime()) {
+      sessionStore.delete(key);
+    }
+  }
 
   return { rawToken, expiresAt };
 }
@@ -133,50 +161,32 @@ export async function validateSessionToken(rawToken: string): Promise<{
 } | null> {
   if (!rawToken || rawToken.length < 20) return null;
   const tokenHash = hashSessionToken(rawToken);
+  const entry = sessionStore.get(tokenHash);
+  if (!entry) return null;
+
   const now = new Date();
-
-  const rows = await db
-    .select({
-      sessionId: sessions.id,
-      expiresAt: sessions.expiresAt,
-      lastSeenAt: sessions.lastSeenAt,
-      user: users,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.id, tokenHash), gt(sessions.expiresAt, now)))
-    .limit(1);
-
-  const row = rows[0];
-  if (!row) {
+  if (entry.expiresAt.getTime() <= now.getTime()) {
+    sessionStore.delete(tokenHash);
     return null;
   }
 
-  if (!row.user.isActive) {
-    await db.delete(sessions).where(eq(sessions.id, tokenHash)).catch(() => undefined);
-    return null;
-  }
-
-  // Throttle lastSeenAt updates to every 5 minutes
-  if (now.getTime() - row.lastSeenAt.getTime() > 5 * 60 * 1000) {
-    db.update(sessions)
-      .set({ lastSeenAt: now })
-      .where(eq(sessions.id, tokenHash))
-      .catch(() => undefined);
-  }
-
+  entry.lastSeenAt = now;
   return {
-    user: toSafeUser(row.user),
-    sessionId: row.sessionId,
+    user: getDemoUser(),
+    sessionId: entry.id,
   };
 }
 
 export async function revokeSessionByToken(rawToken: string): Promise<void> {
   if (!rawToken) return;
   const tokenHash = hashSessionToken(rawToken);
-  await db.delete(sessions).where(eq(sessions.id, tokenHash));
+  sessionStore.delete(tokenHash);
 }
 
 export async function revokeAllUserSessions(userId: string): Promise<void> {
-  await db.delete(sessions).where(eq(sessions.userId, userId));
+  for (const [key, entry] of sessionStore.entries()) {
+    if (entry.userId === userId) {
+      sessionStore.delete(key);
+    }
+  }
 }
